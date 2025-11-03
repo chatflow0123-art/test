@@ -1,0 +1,101 @@
+// mediasoup/workerManager.js
+const mediasoup = require('mediasoup');
+const os = require('os');
+
+const WORKER_COUNT = Math.max(1, Math.floor(os.cpus().length / 2));
+let workerPool = [];
+
+async function createWorker(index) {
+  const worker = await mediasoup.createWorker({
+    rtcMinPort: parseInt(process.env.MEDIASOUP_MIN_PORT || '20000', 10),
+    rtcMaxPort: parseInt(process.env.MEDIASOUP_MAX_PORT || '20100', 10),
+    logLevel: process.env.MEDIASOUP_LOG_LEVEL || 'warn',
+    logTags: ['info', 'ice', 'dtls', 'rtp', 'srtp', 'rtcp']
+  });
+
+  worker.routerCount = 0;
+  worker.id = index;
+
+  worker.on('died', async () => {
+    console.error(`❌ Mediasoup worker #${index} (pid=${worker.pid}) died.`);
+    workerPool = workerPool.filter(w => w.worker !== worker);
+
+    try {
+      const newWorker = await createWorker(index);
+      workerPool.push({ worker: newWorker, pid: newWorker.pid });
+      console.log(`♻️ Worker #${index} restarted (pid=${newWorker.pid}).`);
+    } catch (err) {
+      console.error('⚠️ Worker restart failed:', err);
+      process.exit(1);
+    }
+  });
+
+  console.log(`✅ Worker #${index} created (pid=${worker.pid})`);
+  return worker;
+}
+
+async function initWorkers() {
+  if (workerPool.length) return;
+
+  console.log(`🚀 Initializing ${WORKER_COUNT} mediasoup workers...`);
+  const workers = await Promise.all(
+    Array.from({ length: WORKER_COUNT }).map((_, i) => createWorker(i))
+  );
+
+  workerPool = workers.map((w) => ({ worker: w, pid: w.pid }));
+  console.log(`✅ ${workerPool.length} workers ready.`);
+}
+
+function getLeastLoadedWorker() {
+  if (!workerPool.length) throw new Error('No mediasoup workers initialized');
+
+  // Choose worker with least routers
+  const sorted = [...workerPool].sort(
+    (a, b) => a.worker.routerCount - b.worker.routerCount
+  );
+  return sorted[0].worker;
+}
+
+async function createRouter({ mediaCodecs } = {}) {
+  if (!workerPool.length) await initWorkers();
+
+  const worker = getLeastLoadedWorker();
+  const router = await worker.createRouter({
+    mediaCodecs: mediaCodecs || [
+      { kind: 'audio', mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
+      { kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
+      { kind: 'video', mimeType: 'video/H264', clockRate: 90000 }
+    ]
+  });
+
+  worker.routerCount++;
+  router.on('close', () => {
+    worker.routerCount--;
+  });
+
+  console.log(`🎬 Router created on worker #${worker.id} (total: ${worker.routerCount})`);
+  return router;
+}
+
+// Graceful shutdown
+function closeAllWorkers() {
+  console.log('🛑 Closing all mediasoup workers...');
+  for (const { worker } of workerPool) {
+    try {
+      worker.close();
+      console.log(`Worker pid=${worker.pid} closed`);
+    } catch (err) {
+      console.error('Error closing worker:', err.message);
+    }
+  }
+  workerPool = [];
+}
+
+process.on('SIGTERM', closeAllWorkers);
+process.on('SIGINT', closeAllWorkers);
+
+module.exports = {
+  initWorkers,
+  createRouter,
+  closeAllWorkers
+};

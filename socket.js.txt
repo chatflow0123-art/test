@@ -1,0 +1,89 @@
+const { Server } = require('socket.io');
+const { verifyIdToken } = require('./services/firebaseService');
+const rateLimit = new Map(); // simple in-memory limiter
+
+let io;
+
+function initSocket(server) {
+  io = new Server(server, {
+    cors: { origin: '*', methods: ['GET', 'POST'] }
+  });
+
+  const online = new Map();
+
+  // 🔐 Middleware for handshake authentication
+  io.use(async (socket, next) => {
+    const token = socket.handshake.auth?.idToken;
+    if (!token) return next(new Error('Missing Firebase ID token'));
+
+    try {
+      const decoded = await verifyIdToken(token);
+      socket.uid = decoded.uid;
+      next();
+    } catch {
+      next(new Error('Invalid Firebase token'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const uid = socket.uid;
+    online.set(uid, socket.id);
+    console.log(`✅ ${uid} connected`);
+
+    // Notify others
+    io.emit('user:online', { uid });
+
+    // 📨 MESSAGE HANDLER with basic rate limiting
+    socket.on('message', ({ toUid, content, roomId, ephemeral = true }) => {
+      if (!toUid || !content) return;
+      const now = Date.now();
+
+      // Simple cooldown (2 msgs/sec)
+      const last = rateLimit.get(uid) || 0;
+      if (now - last < 500) return socket.emit('error', { error: 'Rate limited' });
+      rateLimit.set(uid, now);
+
+      const target = online.get(toUid);
+      if (target) {
+        io.to(target).emit('message', {
+          fromUid: uid,
+          content,
+          roomId,
+          serverTimestamp: now
+        });
+      }
+      socket.emit('message_sent', { ok: true, persisted: false });
+    });
+
+    // 🎥 WEBRTC EVENTS
+    ['webrtc-offer', 'webrtc-answer', 'webrtc-ice'].forEach((evt) => {
+      socket.on(evt, ({ toUid, data }) => {
+        const target = online.get(toUid);
+        if (target) io.to(target).emit(evt, { fromUid: uid, data });
+      });
+    });
+
+    // 🏠 ROOMS
+    socket.on('room:create', ({ roomId }) => {
+      socket.join(roomId);
+      socket.emit('room:created', { roomId });
+    });
+
+    socket.on('room:join', ({ roomId }) => {
+      socket.join(roomId);
+      socket.emit('room:joined', { roomId });
+      socket.to(roomId).emit('room:member-joined', { uid });
+    });
+
+    // 📴 DISCONNECT
+    socket.on('disconnect', () => {
+      online.delete(uid);
+      io.emit('user:offline', { uid });
+      console.log(`❌ ${uid} disconnected`);
+    });
+  });
+
+  console.log('⚡ Socket.IO initialized and ready');
+}
+
+module.exports = { initSocket };

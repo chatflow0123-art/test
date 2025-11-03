@@ -1,0 +1,83 @@
+require('dotenv').config();
+const express = require('express');
+const http = require('http');
+const cors = require('cors');
+const helmet = require('helmet');
+const compression = require('compression');
+const morgan = require('morgan');
+const { initSocket } = require('./socket');
+const db = require('./config/database');
+
+// Routes
+const authRoutes = require('./routes/auth');
+const paymentRoutes = require('./routes/payment');
+const coinRoutes = require('./routes/coins');
+const adminRoutes = require('./routes/admin');
+
+const app = express();
+
+// 🌐 Middleware
+app.use(cors({
+  origin: process.env.FRONTEND_URL || '*',
+  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  credentials: true
+}));
+app.use(express.json());
+app.use(helmet());
+app.use(compression());
+if (process.env.NODE_ENV === 'development') {
+  app.use(morgan('dev'));
+}
+
+// 🧩 Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/payment', paymentRoutes);
+app.use('/api/coins', coinRoutes);
+app.use('/api/admin', adminRoutes);
+
+// Health Check
+app.get('/', (req, res) => res.json({ ok: true, env: process.env.NODE_ENV }));
+
+// 🧠 Error Handler
+app.use((err, req, res, next) => {
+  console.error('🔥 Error:', err);
+  res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
+});
+
+// 🔌 Server + Socket.IO
+const server = http.createServer(app);
+initSocket(server);
+
+const PORT = process.env.PORT || 4000;
+
+async function start() {
+  try {
+    await db.authenticate();
+    console.log('✅ Database connected.');
+
+    if (process.env.NODE_ENV === 'development') {
+      await db.sync(); // OK in dev only
+    }
+
+    server.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+
+    // Graceful Shutdown
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+
+  } catch (err) {
+    console.error('❌ Startup Error:', err.message);
+    process.exit(1);
+  }
+}
+
+async function shutdown() {
+  console.log('🛑 Shutting down gracefully...');
+  await db.close();
+  server.close(() => {
+    console.log('✅ Server closed. Exiting process.');
+    process.exit(0);
+  });
+}
+
+start();

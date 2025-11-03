@@ -1,0 +1,232 @@
+// controllers/paymentController.js
+const crypto = require('crypto');
+const Razorpay = require('razorpay');
+const { Sequelize } = require('sequelize');
+
+const User = require('../models/User');
+const Plan = require('../models/Plan');
+const Transaction = require('../models/Transaction');
+const Withdrawal = require('../models/Withdrawal');
+
+// ================
+// 🔐 Razorpay setup
+// ================
+const razorpay = new Razorpay({
+  key_id: process.env.RAZORPAY_KEY_ID,
+  key_secret: process.env.RAZORPAY_KEY_SECRET,
+});
+
+// RazorpayX (for payouts)
+const razorpayX = new Razorpay({
+  key_id: process.env.RAZORPAYX_KEY_ID,
+  key_secret: process.env.RAZORPAYX_KEY_SECRET,
+});
+
+// ==================
+// 🔧 Helper functions
+// ==================
+async function creditUserCoins(userId, coins, transaction) {
+  const user = await User.findByPk(userId, { lock: transaction.LOCK.UPDATE, transaction });
+  if (!user) throw new Error('User not found');
+  user.coins = (user.coins || 0) + coins;
+  await user.save({ transaction });
+  return user;
+}
+
+async function deductUserCoins(userId, coins, transaction) {
+  const user = await User.findByPk(userId, { lock: transaction.LOCK.UPDATE, transaction });
+  if (!user) throw new Error('User not found');
+  if ((user.coins || 0) < coins) throw new Error('INSUFFICIENT_COINS');
+  user.coins -= coins;
+  await user.save({ transaction });
+  return user;
+}
+
+// ===================================
+// 💳 Controller: Payments and Withdrawals
+// ===================================
+module.exports = {
+
+  // 1️⃣ Create Razorpay order for user to buy coins / plan
+  async createOrderHandler(req, res) {
+    const user = req.user; // Populated via auth middleware
+    const { planId, amountOverride } = req.body;
+
+    const sequelize = User.sequelize;
+    const t = await sequelize.transaction();
+
+    try {
+      let plan = null;
+      if (planId) {
+        plan = await Plan.findByPk(planId, { transaction: t });
+        if (!plan) {
+          await t.rollback();
+          return res.status(400).json({ error: 'Plan not found' });
+        }
+      }
+
+      const amount = amountOverride || (plan ? plan.price : 0);
+      if (!amount || amount <= 0) {
+        await t.rollback();
+        return res.status(400).json({ error: 'Invalid amount' });
+      }
+
+      // Create Razorpay order
+      const order = await razorpay.orders.create({
+        amount: amount * 100, // in paise
+        currency: 'INR',
+        receipt: `user_${user.uid}_${Date.now()}`,
+        notes: { userId: user.uid, planId: planId || null },
+      });
+
+      // Record transaction
+      const tx = await Transaction.create({
+        userId: user.uid,
+        amount,
+        razorpayOrderId: order.id,
+        status: 'created',
+        meta: { planId },
+      }, { transaction: t });
+
+      await t.commit();
+      return res.json({ ok: true, order, txId: tx.id });
+    } catch (err) {
+      await t.rollback();
+      console.error('createOrderHandler error:', err);
+      return res.status(500).json({ error: 'Failed to create order' });
+    }
+  },
+
+  // 2️⃣ Verify Razorpay payment after checkout
+  async verifyPayment(req, res) {
+    const user = req.user;
+    const { razorpay_payment_id, razorpay_order_id, razorpay_signature, txId } = req.body;
+
+    const sequelize = User.sequelize;
+    const t = await sequelize.transaction();
+
+    try {
+      // Signature verification
+      const expectedSignature = crypto
+        .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+        .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+        .digest('hex');
+
+      if (expectedSignature !== razorpay_signature) {
+        await t.rollback();
+        return res.status(400).json({ error: 'Invalid payment signature' });
+      }
+
+      // Find transaction
+      const tx = await Transaction.findByPk(txId, { transaction: t });
+      if (!tx) {
+        await t.rollback();
+        return res.status(404).json({ error: 'Transaction not found' });
+      }
+      if (tx.userId !== user.uid) {
+        await t.rollback();
+        return res.status(403).json({ error: 'Unauthorized transaction' });
+      }
+      if (tx.status === 'paid') {
+        await t.commit();
+        return res.json({ ok: true, message: 'Payment already verified', tx });
+      }
+
+      // Update transaction as paid
+      tx.status = 'paid';
+      tx.meta = { ...tx.meta, razorpay_payment_id };
+      await tx.save({ transaction: t });
+
+      // Credit coins for plan
+      if (tx.meta?.planId) {
+        const plan = await Plan.findByPk(tx.meta.planId, { transaction: t });
+        const userRecord = await User.findOne({ where: { firebaseUid: user.uid }, transaction: t });
+
+        if (plan && userRecord) {
+          const coinsToCredit = (plan.coins || 0) + (plan.bonus || 0);
+          userRecord.coins = (userRecord.coins || 0) + coinsToCredit;
+          await userRecord.save({ transaction: t });
+        }
+      }
+
+      await t.commit();
+      return res.json({ ok: true, tx });
+    } catch (err) {
+      await t.rollback();
+      console.error('verifyPayment error:', err);
+      return res.status(500).json({ error: err.message || 'Payment verification failed' });
+    }
+  },
+
+  // 3️⃣ Request staff withdrawal (payout from brand → staff)
+  async requestWithdrawal(req, res) {
+    const user = req.user;
+    const { amount } = req.body;
+
+    const sequelize = User.sequelize;
+    const t = await sequelize.transaction();
+
+    try {
+      const userRecord = await User.findOne({
+        where: { firebaseUid: user.uid },
+        lock: t.LOCK.UPDATE,
+        transaction: t,
+      });
+      if (!userRecord) {
+        await t.rollback();
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const withdrawable = userRecord.withdrawableCoins || 0;
+      if (!amount || amount <= 0 || amount > withdrawable) {
+        await t.rollback();
+        return res.status(400).json({ error: 'Invalid withdrawal amount' });
+      }
+
+      // Deduct first to avoid double withdrawal
+      userRecord.withdrawableCoins = withdrawable - amount;
+      await userRecord.save({ transaction: t });
+
+      const withdrawal = await Withdrawal.create({
+        userId: userRecord.id,
+        amount,
+        status: 'processing',
+      }, { transaction: t });
+
+      await t.commit();
+
+      // ✅ Perform RazorpayX payout
+      if (!userRecord.razorpayFundAccountId) {
+        withdrawal.status = 'failed';
+        await withdrawal.save();
+        return res.status(400).json({ error: 'User fund account not set up' });
+      }
+
+      try {
+        const payout = await razorpayX.payouts.create({
+          account_number: process.env.RAZORPAYX_ACCOUNT_NO,
+          fund_account_id: userRecord.razorpayFundAccountId,
+          amount: amount * 100, // paise
+          currency: 'INR',
+          mode: 'IMPS',
+          purpose: 'payout',
+          narration: 'Staff withdrawal',
+        });
+
+        withdrawal.status = 'paid';
+        withdrawal.razorpayPayoutId = payout.id;
+        await withdrawal.save();
+        return res.json({ ok: true, withdrawalId: withdrawal.id, paidAmount: amount });
+      } catch (payoutErr) {
+        console.error('Payout error:', payoutErr);
+        withdrawal.status = 'failed';
+        await withdrawal.save();
+        return res.status(500).json({ error: 'Payout failed. Please contact support.' });
+      }
+    } catch (err) {
+      await t.rollback();
+      console.error('requestWithdrawal error:', err);
+      return res.status(500).json({ error: err.message || 'Withdrawal request failed' });
+    }
+  },
+};

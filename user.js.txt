@@ -1,0 +1,89 @@
+const { DataTypes } = require('sequelize');
+const db = require('../config/database');
+
+const User = db.define('User', {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true
+  },
+  firebaseUid: {
+    type: DataTypes.STRING(128),
+    allowNull: false,
+    unique: true,
+    comment: 'Firebase Authentication UID'
+  },
+  phone: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+    unique: true,
+    comment: 'User phone number (optional if Firebase provides)'
+  },
+  email: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+    unique: true,
+    validate: { isEmail: true },
+    comment: 'Optional user email for recovery or verification'
+  },
+  name: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+    comment: 'Display name'
+  },
+  avatarUrl: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    comment: 'Profile image URL'
+  },
+  gender: {
+    type: DataTypes.ENUM('male', 'female', 'other'),
+    allowNull: true
+  },
+  city: {
+    type: DataTypes.STRING(100),
+    allowNull: true
+  },
+  state: {
+    type: DataTypes.STRING(100),
+    allowNull: true
+  },
+  coins: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
+    comment: 'In-app wallet balance in coins'
+  },
+  role: {
+    type: DataTypes.ENUM('user', 'staff', 'admin'),
+    allowNull: false,
+    defaultValue: 'user'
+  },
+  is_verified: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false
+  },
+  lastLoginAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    comment: 'Last time the user logged in'
+  },
+  isActive: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true,
+    comment: 'Soft deactivation flag'
+  }
+}, {
+  tableName: 'users',
+  timestamps: true,
+  indexes: [
+    { fields: ['firebaseUid'] },
+    { fields: ['phone'] },
+    { fields: ['role'] },
+    { fields: ['is_verified'] }
+  ]
+});
+
+module.exports = User;

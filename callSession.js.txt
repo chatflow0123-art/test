@@ -1,0 +1,70 @@
+const { DataTypes } = require('sequelize');
+const db = require('../config/database');
+const User = require('./User'); // Import for association
+
+const CallSession = db.define('CallSession', {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true
+  },
+  callerId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users', // table name
+      key: 'id'
+    },
+    onDelete: 'CASCADE'
+  },
+  calleeId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users',
+      key: 'id'
+    },
+    onDelete: 'CASCADE'
+  },
+  type: {
+    type: DataTypes.ENUM('voice', 'video'),
+    allowNull: false
+  },
+  startAt: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
+  endAt: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
+  durationMin: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    defaultValue: 0
+  },
+  cost: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0
+  },
+  status: {
+    type: DataTypes.ENUM('ongoing', 'finished', 'cancelled'),
+    allowNull: false,
+    defaultValue: 'ongoing'
+  }
+}, {
+  tableName: 'call_sessions',
+  timestamps: true,
+  indexes: [
+    { fields: ['callerId'] },
+    { fields: ['calleeId'] },
+    { fields: ['status'] },
+  ]
+});
+
+// 🧩 Associations
+CallSession.belongsTo(User, { as: 'caller', foreignKey: 'callerId' });
+CallSession.belongsTo(User, { as: 'callee', foreignKey: 'calleeId' });
+
+module.exports = CallSession;

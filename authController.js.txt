@@ -1,0 +1,61 @@
+const User = require('../models/User');
+const { verifyIdToken } = require('../services/firebaseService');
+
+async function signupOrSync(req, res) {
+  const { idToken } = req.body;
+
+  if (!idToken) {
+    return res.status(400).json({ error: 'idToken is required' });
+  }
+
+  try {
+    // ✅ Verify token via Firebase
+    const decoded = await verifyIdToken(idToken);
+
+    if (!decoded?.uid) {
+      return res.status(401).json({ error: 'Invalid Firebase token' });
+    }
+
+    // ✅ Create or update user
+    const [user] = await User.findOrCreate({
+      where: { firebaseUid: decoded.uid },
+      defaults: {
+        firebaseUid: decoded.uid,
+        phone: decoded.phone_number || null,
+        name: decoded.name || 'New User',
+        is_verified: true
+      }
+    });
+
+    // ✅ Update user if Firebase provides new info
+    let updated = false;
+    if (!user.phone && decoded.phone_number) {
+      user.phone = decoded.phone_number;
+      updated = true;
+    }
+    if (decoded.name && user.name !== decoded.name) {
+      user.name = decoded.name;
+      updated = true;
+    }
+    if (updated) await user.save();
+
+    // ✅ Return safe user info only
+    const safeUser = {
+      id: user.id,
+      firebaseUid: user.firebaseUid,
+      name: user.name,
+      phone: user.phone,
+      is_verified: user.is_verified
+    };
+
+    return res.status(200).json({ user: safeUser });
+  } catch (err) {
+    console.error('Signup/Sync error:', err);
+    if (err.code === 'auth/id-token-expired') {
+      return res.status(401).json({ error: 'Token expired. Please reauthenticate.' });
+    }
+    return res.status(500).json({ error: 'Failed to process signup or sync.' });
+  }
+}
+
+module.exports = { signupOrSync };

@@ -1,0 +1,60 @@
+const { DataTypes } = require('sequelize');
+const db = require('../config/database');
+const User = require('./User'); // Import to set up association later
+
+const Room = db.define('Room', {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true
+  },
+  name: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+    comment: 'Room display name (optional for private chats)'
+  },
+  type: {
+    type: DataTypes.ENUM('private', 'group', 'call'),
+    allowNull: false,
+    defaultValue: 'private',
+    comment: 'Room type: private, group, or call'
+  },
+  description: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+    comment: 'Optional topic or description of the room'
+  },
+  ownerId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users',
+      key: 'id'
+    },
+    onDelete: 'CASCADE',
+    comment: 'Room creator or owner user ID'
+  },
+  maxMembers: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 5
+  },
+  isActive: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: true,
+    comment: 'Soft delete / deactivate flag'
+  }
+}, {
+  tableName: 'rooms',
+  timestamps: true,
+  indexes: [
+    { fields: ['ownerId'] },
+    { fields: ['type'] },
+    { fields: ['isActive'] }
+  ]
+});
+
+// 🧩 Associations
+Room.belongsTo(User, { as: 'owner', foreignKey: 'ownerId' });
+
+module.exports = Room;

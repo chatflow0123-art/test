@@ -1,0 +1,44 @@
+const express = require('express');
+const rateLimit = require('express-rate-limit');
+const firebaseAuth = require('../middleware/firebaseAuth');
+const { chargeForMessage, chargeForCallEnd } = require('../controllers/coinController');
+
+const router = express.Router();
+
+// 🛡️ Rate limiter: prevent spammy coin charges
+const coinLimiter = rateLimit({
+  windowMs: 10 * 1000, // 10 seconds
+  max: 5, // max 5 requests per 10 seconds per user
+  message: { error: 'Too many coin charge requests. Please slow down.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// ✅ Charge coins for sending a message
+router.post('/message', firebaseAuth, coinLimiter, async (req, res) => {
+  try {
+    if (!req.body.toUid) {
+      return res.status(400).json({ error: 'toUid is required' });
+    }
+    await chargeForMessage(req, res);
+  } catch (err) {
+    console.error('Error in /coins/message:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ✅ Charge coins for ending a call
+router.post('/call/end', firebaseAuth, coinLimiter, async (req, res) => {
+  try {
+    const { callSessionId, endAt } = req.body;
+    if (!callSessionId || !endAt) {
+      return res.status(400).json({ error: 'callSessionId and endAt are required' });
+    }
+    await chargeForCallEnd(req, res);
+  } catch (err) {
+    console.error('Error in /coins/call/end:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+module.exports = router;

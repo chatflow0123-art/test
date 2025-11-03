@@ -1,0 +1,30 @@
+const express = require('express');
+const rateLimit = require('express-rate-limit');
+const { signupOrSync } = require('../controllers/authController');
+const router = express.Router();
+
+// 🛡️ Rate limit: max 10 sync requests per minute per IP
+const syncLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10,
+  message: { error: 'Too many requests, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// ✅ POST /auth/sync
+router.post('/sync', syncLimiter, async (req, res, next) => {
+  try {
+    if (!req.body.idToken) {
+      return res.status(400).json({ error: 'idToken is required' });
+    }
+
+    // Pass to controller
+    await signupOrSync(req, res);
+  } catch (err) {
+    console.error('🔥 Error in /auth/sync:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+module.exports = router;

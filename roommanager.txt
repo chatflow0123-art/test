@@ -1,0 +1,128 @@
+const { createRouter } = require('./workerManager');
+const { v4: uuidv4 } = require('uuid');
+const { Mutex } = require('async-mutex');
+
+const rooms = new Map();
+const roomLocks = new Map();
+
+function getLock(roomId) {
+  if (!roomLocks.has(roomId)) roomLocks.set(roomId, new Mutex());
+  return roomLocks.get(roomId);
+}
+
+async function createRoom({ ownerId, limit = 4, mediaCodecs } = {}) {
+  const router = await createRouter({ mediaCodecs });
+  const id = uuidv4();
+  const room = {
+    id,
+    ownerId,
+    router,
+    participants: new Map(),
+    queue: [],
+    limit: Math.max(1, Math.min(50, parseInt(limit, 10) || 4)),
+    createdAt: Date.now(),
+    lastActivity: Date.now(),
+    isActive: true
+  };
+  rooms.set(id, room);
+  console.log(`✅ Room created (${id}) by ${ownerId}`);
+  return room;
+}
+
+function getRoom(roomId) {
+  return rooms.get(roomId);
+}
+
+function logSafe(msg, ...args) {
+  if (process.env.NODE_ENV !== 'production') console.log(msg, ...args);
+}
+
+function closeRoom(roomId, requesterId) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  if (requesterId && requesterId !== room.ownerId) {
+    throw new Error('Unauthorized room close attempt');
+  }
+
+  for (const [, p] of room.participants) {
+    for (const obj of [...Object.values(p.transports || {}), ...Object.values(p.producers || {}), ...Object.values(p.consumers || {})]) {
+      try { obj.close?.(); } catch (e) { logSafe('close error', e.message); }
+    }
+  }
+
+  try { room.router?.close(); } catch (e) {}
+  rooms.delete(roomId);
+  roomLocks.delete(roomId);
+  console.log(`🛑 Room closed (${roomId})`);
+}
+
+async function addParticipant(roomId, socketId, userId, role = 'viewer') {
+  const lock = getLock(roomId);
+  const release = await lock.acquire();
+  try {
+    const room = getRoom(roomId);
+    if (!room) throw new Error('Room not found');
+
+    const activeCount = [...room.participants.values()].filter(p => p.role !== 'viewer').length;
+    if (role !== 'viewer' && activeCount >= room.limit) {
+      room.queue.push({ socketId, userId, ts: Date.now() });
+      return { queued: true };
+    }
+
+    room.participants.set(socketId, {
+      socketId, userId, role, transports: {}, producers: {}, consumers: {}
+    });
+    room.lastActivity = Date.now();
+    return { queued: false };
+  } finally {
+    release();
+  }
+}
+
+function removeParticipant(roomId, socketId) {
+  const room = getRoom(roomId);
+  if (!room) return;
+  const participant = room.participants.get(socketId);
+  if (participant) {
+    for (const obj of [...Object.values(participant.transports || {}), ...Object.values(participant.producers || {}), ...Object.values(participant.consumers || {})]) {
+      try { obj.close(); } catch (e) {}
+    }
+    room.participants.delete(socketId);
+    logSafe(`👋 Participant ${socketId} removed from ${roomId}`);
+  }
+  promoteFromQueue(room);
+}
+
+function promoteFromQueue(room) {
+  if (!room) return;
+  let count = [...room.participants.values()].filter(p => p.role !== 'viewer').length;
+  while (room.queue.length && count < room.limit) {
+    const next = room.queue.shift();
+    room.participants.set(next.socketId, {
+      socketId: next.socketId,
+      userId: next.userId,
+      role: 'participant',
+      transports: {},
+      producers: {},
+      consumers: {}
+    });
+    count++;
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, room] of rooms) {
+    if (now - room.lastActivity > 1000 * 60 * 60) { // 1 hour
+      closeRoom(id);
+    }
+  }
+}, 60000); // every 1 min
+
+module.exports = {
+  createRoom,
+  getRoom,
+  closeRoom,
+  addParticipant,
+  removeParticipant
+};

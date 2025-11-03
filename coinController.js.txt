@@ -1,0 +1,149 @@
+const { Sequelize } = require('sequelize');
+const User = require('../models/User');
+const Message = require('../models/Message');
+const CallSession = require('../models/CallSession');
+
+//
+// 💬 Charge per message
+//
+async function chargeForMessage(req, res) {
+  const cost = parseInt(process.env.CHAT_COST || 10);
+  const fromUid = req.user.uid;
+  const { toUid } = req.body;
+
+  if (!toUid) return res.status(400).json({ error: 'toUid required' });
+
+  const transaction = await User.sequelize.transaction();
+
+  try {
+    const sender = await User.findOne({ where: { firebaseUid: fromUid }, transaction });
+    const receiver = await User.findOne({ where: { firebaseUid: toUid }, transaction });
+
+    if (!sender) throw new Error('Sender not found');
+    if (!receiver) throw new Error('Receiver not found');
+
+    // Not enough coins?
+    if ((sender.coins || 0) < cost) {
+      await transaction.rollback();
+      return res.status(402).json({ error: 'insufficient coins' });
+    }
+
+    sender.coins -= cost;
+    await sender.save({ transaction });
+
+    const staffShare = parseFloat(process.env.STAFF_RATIO_MESSAGE || 0.4);
+    const staffEarn = Math.round(cost * staffShare);
+
+    // Optional: log message charge
+    await Message.create(
+      {
+        fromUid,
+        toUid,
+        type: 'charge',
+        cost,
+        staffEarn,
+      },
+      { transaction }
+    );
+
+    await transaction.commit();
+    return res.json({
+      ok: true,
+      remaining: sender.coins,
+      staffEarn,
+    });
+  } catch (err) {
+    await transaction.rollback();
+    console.error('chargeForMessage error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to charge for message' });
+  }
+}
+
+//
+// 📞 Fair per-second billing for calls
+//
+async function chargeForCallEnd(req, res) {
+  const { callSessionId, endAt } = req.body;
+  if (!callSessionId || !endAt)
+    return res.status(400).json({ error: 'callSessionId and endAt required' });
+
+  const transaction = await User.sequelize.transaction();
+
+  try {
+    // 1️⃣ Find call session
+    const cs = await CallSession.findByPk(callSessionId, { transaction });
+    if (!cs) throw new Error('Call session not found');
+
+    const start = cs.startAt ? new Date(cs.startAt) : new Date();
+    const end = new Date(endAt);
+    if (end <= start) throw new Error('Invalid end time');
+
+    // 2️⃣ Calculate duration (in seconds)
+    const durationSec = Math.ceil((end - start) / 1000);
+
+    // 3️⃣ Determine rate and per-second cost
+    const ratePerMin =
+      cs.type === 'video'
+        ? parseFloat(process.env.VIDEO_PER_MIN || 40)
+        : parseFloat(process.env.VOICE_PER_MIN || 20);
+    const perSecondCost = ratePerMin / 60;
+    const totalCost = Math.round(durationSec * perSecondCost * 100) / 100; // 2 decimal places
+
+    // 4️⃣ Load caller & receiver
+    const caller = await User.findByPk(cs.callerId, { transaction });
+    const callee = await User.findByPk(cs.receiverId, { transaction });
+    if (!caller) throw new Error('Caller not found');
+    if (!callee) throw new Error('Callee not found');
+
+    let actualCost = totalCost;
+    let staffEarn = 0;
+
+    // 5️⃣ Handle insufficient balance (partial charge)
+    if ((caller.coins || 0) < totalCost) {
+      actualCost = caller.coins; // charge whatever they have left
+      cs.status = 'ended_insufficient';
+    } else {
+      cs.status = 'finished';
+    }
+
+    // 6️⃣ Deduct and credit fairly
+    const staffShare =
+      cs.type === 'video'
+        ? parseFloat(process.env.STAFF_RATIO_VIDEO || 0.6)
+        : parseFloat(process.env.STAFF_RATIO_VOICE || 0.5);
+
+    staffEarn = Math.round(actualCost * staffShare);
+
+    caller.coins -= actualCost;
+    callee.coins = (callee.coins || 0) + staffEarn;
+
+    cs.endAt = end;
+    cs.cost = actualCost;
+
+    await Promise.all([
+      caller.save({ transaction }),
+      callee.save({ transaction }),
+      cs.save({ transaction }),
+    ]);
+
+    await transaction.commit();
+
+    return res.json({
+      ok: true,
+      durationSec,
+      durationMin: (durationSec / 60).toFixed(2),
+      ratePerMin,
+      charged: actualCost,
+      fullCost: totalCost,
+      remaining: caller.coins,
+      staffEarn,
+      status: cs.status,
+    });
+  } catch (err) {
+    await transaction.rollback();
+    console.error('chargeForCallEnd error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to charge for call' });
+  }
+}
+
+module.exports = { chargeForMessage, chargeForCallEnd };

@@ -1,0 +1,45 @@
+const Razorpay = require('razorpay');
+const crypto = require('crypto');
+
+// 🔐 Validate keys
+if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+  console.error('❌ Missing Razorpay credentials. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env');
+  process.exit(1);
+}
+
+const razorpay = new Razorpay({
+  key_id: process.env.RAZORPAY_KEY_ID,
+  key_secret: process.env.RAZORPAY_KEY_SECRET
+});
+
+/**
+ * ✅ Create a Razorpay order
+ * @param {number} amountInRupees - The amount in rupees (e.g., 499)
+ * @param {string} currency - ISO currency code, default 'INR'
+ * @param {string|null} receipt - Optional unique identifier for order tracking
+ * @returns {Promise<object>} - Razorpay order object
+ */
+async function createOrder(amountInRupees, currency = 'INR', receipt = null) {
+  try {
+    if (!amountInRupees || isNaN(amountInRupees) || amountInRupees <= 0) {
+      throw new Error('Invalid amount: must be a positive number in rupees');
+    }
+
+    const options = {
+      amount: Math.round(amountInRupees * 100), // convert to paise
+      currency,
+      receipt: receipt || `rcpt_${crypto.randomBytes(6).toString('hex')}`,
+      payment_capture: 1
+    };
+
+    const order = await razorpay.orders.create(options);
+    console.log('✅ Razorpay order created:', order.id, 'for amount ₹' + amountInRupees);
+    return order;
+
+  } catch (err) {
+    console.error('🔥 Razorpay order creation failed:', err.message);
+    throw new Error('Failed to create Razorpay order. Please try again later.');
+  }
+}
+
+module.exports = { createOrder, razorpay };

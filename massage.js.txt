@@ -1,0 +1,64 @@
+const { DataTypes } = require('sequelize');
+const db = require('../config/database');
+const User = require('./User'); // Import to link sender/receiver
+
+const Message = db.define('Message', {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true
+  },
+  fromUserId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users',
+      key: 'id'
+    },
+    onDelete: 'CASCADE'
+  },
+  toUserId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users',
+      key: 'id'
+    },
+    onDelete: 'CASCADE'
+  },
+  roomId: {
+    type: DataTypes.STRING,
+    allowNull: false,
+    comment: 'Unique chat room ID between users or group ID'
+  },
+  type: {
+    type: DataTypes.ENUM('text', 'image', 'system'),
+    allowNull: false,
+    defaultValue: 'text'
+  },
+  content: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+    comment: 'Optional message content; can be omitted for privacy or cost-only messages'
+  },
+  cost: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0
+  }
+}, {
+  tableName: 'messages',
+  timestamps: true, // adds createdAt + updatedAt automatically
+  indexes: [
+    { fields: ['roomId'] },
+    { fields: ['fromUserId'] },
+    { fields: ['toUserId'] },
+    { fields: ['createdAt'] }
+  ]
+});
+
+// 🧩 Define associations
+Message.belongsTo(User, { as: 'sender', foreignKey: 'fromUserId' });
+Message.belongsTo(User, { as: 'receiver', foreignKey: 'toUserId' });
+
+module.exports = Message;

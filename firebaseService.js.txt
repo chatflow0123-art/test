@@ -1,0 +1,59 @@
+const admin = require('firebase-admin');
+const fs = require('fs');
+
+function initializeFirebaseAdmin() {
+  if (admin.apps.length) {
+    return admin.app();
+  }
+
+  try {
+    // 🔹 Prefer environment variable for serverless environments
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const path = process.env.FIREBASE_SERVICE_ACCOUNT_PATH || './firebase-service-account.json';
+
+    let credentials;
+
+    if (serviceAccountJson) {
+      credentials = JSON.parse(serviceAccountJson);
+      console.log('✅ Firebase admin initialized via FIREBASE_SERVICE_ACCOUNT_JSON');
+    } else if (fs.existsSync(path)) {
+      credentials = require(path);
+      console.log('✅ Firebase admin initialized via file path:', path);
+    } else {
+      throw new Error('❌ Firebase service account not found.');
+    }
+
+    admin.initializeApp({
+      credential: admin.credential.cert(credentials)
+    });
+
+    return admin.app();
+  } catch (err) {
+    console.error('🔥 Firebase initialization error:', err.message);
+    throw err;
+  }
+}
+
+// Initialize immediately
+initializeFirebaseAdmin();
+
+// ✅ Token verification with better error handling
+async function verifyIdToken(idToken) {
+  if (!admin.apps.length) throw new Error('Firebase admin not initialized');
+
+  try {
+    const decoded = await admin.auth().verifyIdToken(idToken);
+    return decoded;
+  } catch (err) {
+    console.error('❌ Token verification failed:', err.code || err.message);
+    if (err.code === 'auth/id-token-expired') {
+      throw new Error('Firebase ID token expired. Please reauthenticate.');
+    } else if (err.code === 'auth/argument-error') {
+      throw new Error('Invalid Firebase ID token format.');
+    } else {
+      throw new Error('Unable to verify Firebase ID token.');
+    }
+  }
+}
+
+module.exports = { verifyIdToken, admin };

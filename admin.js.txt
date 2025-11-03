@@ -1,0 +1,97 @@
+const express = require('express');
+const router = express.Router();
+const { Op } = require('sequelize');
+const Plan = require('../models/Plan');
+const Transaction = require('../models/Transaction');
+const User = require('../models/User');
+const CallSession = require('../models/CallSession');
+const firebaseAuth = require('../middleware/firebaseAuth');
+
+// ✅ Middleware to restrict access to admin only
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied: Admins only' });
+  }
+  next();
+}
+
+// ✅ Create a new plan
+router.post('/plans', firebaseAuth, requireAdmin, async (req, res) => {
+  try {
+    const { name, price, coins, bonus, features, autopayEligible } = req.body;
+    if (!name || !price || !coins) {
+      return res.status(400).json({ error: 'name, price, and coins are required' });
+    }
+
+    const plan = await Plan.create({ name, price, coins, bonus, features, autopayEligible });
+    return res.status(201).json({ ok: true, plan });
+  } catch (err) {
+    console.error('Error creating plan:', err);
+    return res.status(500).json({ error: 'Failed to create plan' });
+  }
+});
+
+// ✅ Fetch all plans
+router.get('/plans', firebaseAuth, requireAdmin, async (req, res) => {
+  try {
+    const plans = await Plan.findAll({ order: [['price', 'ASC']] });
+    return res.json({ plans });
+  } catch (err) {
+    console.error('Error fetching plans:', err);
+    return res.status(500).json({ error: 'Failed to fetch plans' });
+  }
+});
+
+// ✅ Earnings summary
+router.get('/earnings/summary', firebaseAuth, requireAdmin, async (req, res) => {
+  try {
+    const totalPayments = await Transaction.sum('amount', { where: { status: 'paid' } }) || 0;
+    const totalCallRevenue = await CallSession.sum('cost', { where: { status: 'finished' } }) || 0;
+
+    return res.json({
+      totalPayments,
+      totalCallRevenue,
+      totalRevenue: totalPayments + totalCallRevenue
+    });
+  } catch (err) {
+    console.error('Error calculating earnings:', err);
+    return res.status(500).json({ error: 'Failed to calculate earnings' });
+  }
+});
+
+// ✅ Paginated users
+router.get('/users', firebaseAuth, requireAdmin, async (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit) || 50;
+    const offset = parseInt(req.query.offset) || 0;
+
+    const users = await User.findAll({
+      limit,
+      offset,
+      order: [['createdAt', 'DESC']],
+      attributes: ['id', 'name', 'phone', 'city', 'state', 'role', 'coins', 'is_verified', 'createdAt']
+    });
+
+    return res.json({ users, pagination: { limit, offset } });
+  } catch (err) {
+    console.error('Error fetching users:', err);
+    return res.status(500).json({ error: 'Failed to fetch users' });
+  }
+});
+
+// ✅ Staff list
+router.get('/staff', firebaseAuth, requireAdmin, async (req, res) => {
+  try {
+    const staff = await User.findAll({
+      where: { role: 'staff' },
+      order: [['createdAt', 'DESC']],
+      attributes: ['id', 'name', 'phone', 'coins', 'city', 'createdAt']
+    });
+    return res.json({ staff });
+  } catch (err) {
+    console.error('Error fetching staff:', err);
+    return res.status(500).json({ error: 'Failed to fetch staff' });
+  }
+});
+
+module.exports = router;

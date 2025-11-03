@@ -1,0 +1,83 @@
+const { DataTypes } = require('sequelize');
+const db = require('../config/database');
+const User = require('./User');
+const Plan = require('./Plan');
+
+const Transaction = db.define('Transaction', {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true
+  },
+  userId: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    references: {
+      model: 'users',
+      key: 'id'
+    },
+    onDelete: 'CASCADE',
+    comment: 'Reference to user who initiated the transaction'
+  },
+  planId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    references: {
+      model: 'plans',
+      key: 'id'
+    },
+    onDelete: 'SET NULL',
+    comment: 'Associated plan if applicable'
+  },
+  type: {
+    type: DataTypes.ENUM('purchase', 'refund', 'subscription', 'reward'),
+    allowNull: false,
+    defaultValue: 'purchase',
+    comment: 'Type of transaction'
+  },
+  amount: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: false,
+    comment: 'Transaction amount in INR'
+  },
+  razorpayOrderId: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    comment: 'Razorpay order or subscription ID'
+  },
+  razorpayPaymentId: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    comment: 'Razorpay payment ID (for verification)'
+  },
+  status: {
+    type: DataTypes.ENUM('created', 'paid', 'failed', 'refunded'),
+    defaultValue: 'created',
+    allowNull: false
+  },
+  description: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    comment: 'Human-readable purpose of the transaction'
+  },
+  meta: {
+    type: DataTypes.JSON,
+    allowNull: true,
+    comment: 'Additional metadata (e.g., webhook payloads)'
+  }
+}, {
+  tableName: 'transactions',
+  timestamps: true,
+  indexes: [
+    { fields: ['userId'] },
+    { fields: ['status'] },
+    { fields: ['razorpayOrderId'] },
+    { fields: ['type'] }
+  ]
+});
+
+// 🧩 Associations
+Transaction.belongsTo(User, { as: 'user', foreignKey: 'userId' });
+Transaction.belongsTo(Plan, { as: 'plan', foreignKey: 'planId' });
+
+module.exports = Transaction;

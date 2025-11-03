@@ -1,0 +1,73 @@
+const db = require('./config/database');
+const Plan = require('./models/Plan');
+
+async function seedPlans() {
+  try {
+    console.log('🚀 Starting plan seeding...');
+
+    // Connect DB
+    await db.authenticate();
+    console.log('✅ Database connected.');
+
+    // Sync models (safe for dev; migrations recommended in production)
+    await db.sync();
+
+    // Safety check
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('⚠️ Production environment detected. Skipping destructive actions.');
+      return process.exit(0);
+    }
+
+    // Clear table before seeding
+    await Plan.destroy({ where: {} });
+    console.log('🧹 Cleared existing plans.');
+
+    // Define plan data
+    const plans = [
+      {
+        name: 'Basic',
+        price: 99,
+        coins: 990,
+        bonus: 10,
+        autopayEligible: true,
+        features: { matchingGames: 2, directMessageIfAccepted: true }
+      },
+      {
+        name: 'Silver',
+        price: 299,
+        coins: 3000,
+        bonus: 500,
+        autopayEligible: true,
+        features: { matchingGames: 4, directMessageImmediate: true, stateUnlocked: true }
+      },
+      {
+        name: 'Gold',
+        price: 499,
+        coins: 5000,
+        bonus: 750,
+        autopayEligible: true,
+        features: { matchingGames: 4, animationGames: 1, cityUnlocked: true, rooms: true }
+      },
+      {
+        name: 'Platinum',
+        price: 999,
+        coins: 10000,
+        bonus: 1000,
+        autopayEligible: true,
+        features: { matchingGames: 4, animationGames: 3, cityUnlocked: true, stateUnlocked: true, nearbyUnlocked: true, rooms: true }
+      }
+    ];
+
+    // Insert all at once
+    await Plan.bulkCreate(plans);
+    console.log('✅ Plans seeded successfully.');
+
+  } catch (err) {
+    console.error('🔥 Seeding failed:', err.message);
+  } finally {
+    await db.close(); // cleanly close connection
+    process.exit(0);
+  }
+}
+
+seedPlans();

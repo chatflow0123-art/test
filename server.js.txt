@@ -1,0 +1,51 @@
+// server.js — Mediasoup signaling entry
+require('dotenv').config();
+const express = require('express');
+const http = require('http');
+const { initSocket } = require('./socket-mediasoup');
+const { closeAllWorkers } = require('./mediasoup/workerManager'); // add graceful cleanup
+const os = require('os');
+
+const PORT = parseInt(process.env.SIGNALING_PORT || process.env.PORT || '4000', 10);
+const app = express();
+
+// Health route
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    uptime: process.uptime(),
+    hostname: os.hostname(),
+    port: PORT,
+    timestamp: new Date().toISOString()
+  });
+});
+
+const server = http.createServer(app);
+
+(async () => {
+  try {
+    console.log('🚀 Starting Mediasoup signaling server...');
+    const io = await initSocket(server);
+    server.listen(PORT, () => {
+      console.log(`✅ Signaling server running on port ${PORT}`);
+    });
+
+    // Graceful shutdown
+    const shutdown = async () => {
+      console.log('🛑 Shutting down Mediasoup signaling server...');
+      io.close();
+      await closeAllWorkers();
+      server.close(() => {
+        console.log('✅ Clean shutdown complete');
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
+  } catch (err) {
+    console.error('❌ Failed to start signaling server:', err);
+    process.exit(1);
+  }
+})();

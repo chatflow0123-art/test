@@ -1,0 +1,134 @@
+const crypto = require('crypto');
+const { createOrder, razorpay } = require('../services/razorpayService');
+const Transaction = require('../models/Transaction');
+const User = require('../models/User');
+const Plan = require('../models/Plan');
+
+async function createOrderHandler(req, res) {
+  const user = req.user;
+  const { planId, amountOverride } = req.body;
+
+  try {
+    const plan = planId ? await Plan.findByPk(planId) : null;
+    if (!plan && !amountOverride)
+      return res.status(400).json({ error: 'Plan not found' });
+
+    const amount = amountOverride || plan.price;
+    if (amount <= 0) return res.status(400).json({ error: 'Invalid amount' });
+
+    const order = await createOrder(amount, 'INR', `user_${user.uid}_${Date.now()}`);
+
+    const tx = await Transaction.create({
+      userId: user.uid,
+      amount,
+      razorpayOrderId: order.id,
+      status: 'created',
+      meta: { planId }
+    });
+
+    return res.json({ order, txId: tx.id });
+  } catch (err) {
+    console.error('createOrderHandler error:', err);
+    return res.status(500).json({ error: 'Order creation failed' });
+  }
+}
+
+async function verifyPayment(req, res) {
+  const { razorpay_payment_id, razorpay_order_id, razorpay_signature, txId } = req.body;
+
+  try {
+    const expectedSignature = crypto
+      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+      .digest('hex');
+
+    const validSignature = crypto.timingSafeEqual(
+      Buffer.from(expectedSignature),
+      Buffer.from(razorpay_signature)
+    );
+
+    if (!validSignature)
+      return res.status(400).json({ error: 'Invalid payment signature' });
+
+    const tx = await Transaction.findByPk(txId);
+    if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    if (tx.status === 'paid') return res.json({ ok: true, message: 'Already verified', tx });
+
+    tx.status = 'paid';
+    tx.meta = { ...tx.meta, razorpay_payment_id };
+    await tx.save();
+
+    // ✅ Credit coins safely
+    if (tx.meta?.planId) {
+      const plan = await Plan.findByPk(tx.meta.planId);
+      const user = await User.findOne({ where: { firebaseUid: req.user.uid } });
+      if (plan && user) {
+        user.coins = (user.coins || 0) + plan.coins + (plan.bonus || 0);
+        await user.save();
+      }
+    }
+
+    return res.json({ ok: true, tx });
+  } catch (err) {
+    console.error('verifyPayment error:', err);
+    return res.status(500).json({ error: 'Payment verification failed' });
+  }
+}
+
+async function createSubscription(req, res) {
+  const { planId, interval = 'monthly', customer } = req.body;
+
+  try {
+    const plan = await Plan.findByPk(planId);
+    if (!plan) return res.status(404).json({ error: 'Plan not found' });
+    if (!plan.autopayEligible)
+      return res.status(400).json({ error: 'Plan not eligible for autopay' });
+
+    // Prevent duplicate Razorpay plans
+    const period = interval === 'yearly' ? 'year' : 'month';
+    const rpPlan = await razorpay.plans.create({
+      period,
+      interval: 1,
+      item: {
+        name: `${plan.name} AutoPay`,
+        amount: plan.price * 100,
+        currency: 'INR',
+        description: `AutoPay for ${plan.name}`
+      }
+    });
+
+    const rpCustomer = await razorpay.customers.create({
+      name: customer?.name || 'Anonymous',
+      contact: customer?.contact,
+      email: customer?.email
+    });
+
+    const subscription = await razorpay.subscriptions.create({
+      plan_id: rpPlan.id,
+      customer_notify: 1,
+      total_count: 12,
+      customer_id: rpCustomer.id
+    });
+
+    const tx = await Transaction.create({
+      userId: req.user.uid,
+      amount: plan.price,
+      razorpayOrderId: subscription.id,
+      status: 'created',
+      meta: {
+        planId,
+        subscriptionId: subscription.id,
+        rpPlanId: rpPlan.id,
+        autopay: true,
+        nextPaymentDate: subscription.start_at
+      }
+    });
+
+    return res.json({ subscription, txId: tx.id });
+  } catch (err) {
+    console.error('createSubscription error:', err);
+    return res.status(500).json({ error: 'Subscription creation failed' });
+  }
+}
+
+module.exports = { createOrderHandler, verifyPayment, createSubscription };
